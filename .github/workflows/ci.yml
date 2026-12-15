@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: PHP ${{ matrix.php }} ${{ matrix.ts }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        php: ['8.4', '8.5']
+        ts: [nts, zts]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: ffi
+          ini-values: ffi.enable=1
+          tools: composer
+        env:
+          phpts: ${{ matrix.ts == 'zts' && 'ts' || 'nts' }}
+
+      - name: Install HailoRT
+        # Neither image ships HailoRT. Linux builds Hailo's 5.5.0, the version the
+        # sources are generated from. macOS builds the 5.3.0 port, the oldest one
+        # supported. No runner has a Hailo, so the tests that need one skip.
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/hailort-src"
+          BUILD="$RUNNER_TEMP/hailort-build"
+          PREFIX="$RUNNER_TEMP/hailort"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends cmake
+            URL=https://github.com/hailo-ai/hailort.git
+            COMMIT=e7727f7482477e448f4c93b33dc62f9e5a30c3e7
+            USB=OFF
+          else
+            brew install cmake pkgconf libusb
+            URL=https://github.com/relaxcloud-cn/hailort-macos-usb.git
+            COMMIT=13c3dbb98b243558c4b501235ed4d600ff88d9d5
+            USB=ON
+          fi
+          git init "$SRC"
+          git -C "$SRC" remote add origin "$URL"
+          git -C "$SRC" fetch --depth 1 origin "$COMMIT"
+          git -C "$SRC" checkout --detach FETCH_HEAD
+          cmake -S "$SRC" -B "$BUILD" \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DHAILO_BUILD_USB="$USB" \
+            -DCMAKE_INSTALL_PREFIX="$PREFIX" \
+            -DCMAKE_INSTALL_NAME_DIR="$PREFIX/lib"
+          cmake --build "$BUILD" -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+          cmake --install "$BUILD"
+          echo "HAILO_PREFIX=$PREFIX" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$PREFIX/lib" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          phpize
+          ./configure --with-hailo="$HAILO_PREFIX"
+          make -j"$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+
+      - name: Load
+        run: |
+          php -n -d extension="$PWD/modules/hailo.so" -r 'exit(extension_loaded("hailo") ? 0 : 1);'
+          php -n -d extension="$PWD/modules/hailo.so" --ri hailo
+
+      - name: Test
+        run: |
+          composer install --no-interaction --no-progress
+          mkdir -p "$RUNNER_TEMP/php-ini"
+          echo "extension=$PWD/modules/hailo.so" > "$RUNNER_TEMP/php-ini/hailo.ini"
+          PHP_INI_SCAN_DIR=":$RUNNER_TEMP/php-ini" php -d memory_limit=128M vendor/bin/pest --ci

@@ -50,3 +50,6 @@ composer.lock
 *.lo
 *.o
 /build.log
+
+# HailoRT writes its log to the working directory
+hailort*.log

@@ -1,0 +1,14 @@
+# Agent guidance — php-io-extensions/hailo
+
+0. **Read [`.okf/index.md`](.okf/index.md) first**, then only the concepts the change touches. Durable facts go in `.okf` (update the concept, bump its `generated.at`, append `.okf/log.md`). The bundle documents the package, never a session.
+1. **HailoRT, 1:1, to 5.5.0.** Every function of `hailort.h` under its C name, every C parameter its own PHP parameter in C order. The C++ classes of `infer_model.hpp`, `vdevice.hpp`, `hef.hpp` and `buffer.hpp` that run a model are in `hailort\`, and those of `hailo/genai` in `hailort\genai\`, under their C++ names. A buffer is an `int` address and a size. No defaults HailoRT does not have, no composites.
+2. **The C++ classes are the way to run a model on a Hailo-10H.** HailoRT answers `HAILO_NOT_IMPLEMENTED` to `hailo_configure_vdevice()` there. The C functions stay bound.
+3. **The system HailoRT is linked, never a copy.** `config.m4` `--with-hailo[=DIR]` requires 5.3.0 (`hailo_vdevice_dma_map_dmabuf`). What only 5.5.0 declares (`tools/since-5.5.txt`) is compiled under `HAVE_HAILO_CLOCK_FREQUENCIES`. No other extension is needed or included.
+4. **Regenerate the C side, do not hand-edit it.** `php tools/generate.php 5.5.0/hailort.h 5.3.0/hailort.h` writes `stubs/{types,constants,functions}.stub.php`, `src/{types,constants,functions}.c`, `src/types.h`, `tools/since-5.5.txt`, `SUPPORT.md` and `bindings.json`. `src/{runtime,callbacks,hailo}.c`, `src/{infer,genai}.cpp`, `src/native.hpp` and the stubs `callbacks`, `infer` and `genai` are hand-written. After either, run `gen_stub.php stubs`. It accepts no `<>` in an `@param`.
+5. **Refusals.** The rule, verbatim:
+   > A refusal is the extension declining to make the native call. The extension may refuse only when making it would cause (1) memory unsafety, (2) uncatchable process death, or (3) VM corruption. Return codes pass through. Every refusal needs a probe on a real build for that exact call.
+
+   The four sites are in [`.okf/architecture/checks.md`](.okf/architecture/checks.md). A probe build is `./configure --enable-hailo-probes` (`HAILO_CONFIGURE=--enable-hailo-probes` for the install scripts), and `PHP_HAILO_PROBE_OFF=<id>` turns one site off.
+6. **A C++ exception never unwinds through PHP.** Native C++ runs inside `php_hailort_guard()`. A HailoRT thread never touches a zval: it posts to the owning thread's queue (`src/callbacks.c`).
+7. **Build and test.** `./install-debian-trixie.sh` or `./install-macos.sh`, then Pest v4 at `-d memory_limit=128M` with `ffi`. `HAILO_TEST_HEF` and `HAILO_TEST_LLM_HEF` name a detection or classification model and a language model; a test that needs a chip or a model skips itself without one. After the suite, delete `vendor` and `composer.lock`.
+8. **Version** is `PHP_HAILO_VERSION` in `php_hailo.h`: 0.11.0, venusian/framework's 0.x line. It moves only past a published tag. `os-families`: linux, darwin.
